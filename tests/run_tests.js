@@ -268,5 +268,117 @@ test("batch: an action uses the current selection, not the one from the last ref
 	assert.deepStrictEqual(pts(sv.curve()), [[2, -1]]);
 });
 
+console.log("Voice defaults (absolute values) and vocal modes");
+
+// The user's case: tension default 0.2 in the voice settings. A point shown at 0.2 is stored as 0,
+// a point shown at 0.31 is stored as 0.11.
+function withTensionDefault(file) {
+	var sv = mock.load(file, "en-us");
+	sv.refs[0].setVoice({ paramTension: 0.2 });
+	sv.curve("tension").add(0, 0); sv.curve("tension").add(Q, 0.11); sv.curve("tension").add(2 * Q, -0.3);
+	return sv;
+}
+
+test("editor shows the value SV shows (default + stored), not the stored offset", function () {
+	var sv = withTensionDefault(EDITOR), c = sv.ctx;
+	sv.select("tension", [0]); sv.tick();
+	assert.strictEqual(c.fValue.getValue(), "0.2000");
+	sv.select("tension", [Q]); sv.tick();
+	assert.strictEqual(c.fValue.getValue(), "0.3100");
+	assert.ok(/voice default 0\.200/.test(c.getSidePanelSectionState().rows[1].text), c.getSidePanelSectionState().rows[1].text);
+});
+
+test("editor writes the shown value back as an offset, clipped to the range", function () {
+	var sv = withTensionDefault(EDITOR), c = sv.ctx;
+	sv.select("tension", [Q]); sv.tick();
+	c.fValue.setValue("0.5"); c.bApply.fire(); sv.tick();
+	near(sv.curve("tension").get(Q), 0.3);
+	assert.strictEqual(c.fValue.getValue(), "0.5000");
+	c.fValue.setValue("3"); c.bApply.fire(); sv.tick();      // shown value can be at most 1
+	near(sv.curve("tension").get(Q), 0.8);
+	assert.strictEqual(c.fValue.getValue(), "1.0000");
+});
+
+test("editor: loudness default also counts", function () {
+	var sv = mock.load(EDITOR, "en-us"), c = sv.ctx;
+	sv.refs[0].setVoice({ paramLoudness: -3 });
+	sv.curve().add(Q, -2); sv.select("loudness", [Q]); sv.tick();
+	assert.strictEqual(c.fValue.getValue(), "-5.0000");
+});
+
+test("editor recognises points on a vocal mode curve and edits them", function () {
+	var sv = mock.load(EDITOR, "zh-cn"), c = sv.ctx;
+	sv.refs[0].setVoice({ vocalModeParams: { Soft: { pitch: 0, timbre: 0, pronunciation: 0 }, Powerful: { pitch: 0, timbre: 0, pronunciation: 0 } } });
+	sv.curve("vocalMode_Powerful").add(Q, 40);
+	sv.select("vocalMode_Powerful", [Q]); sv.tick();
+	assert.strictEqual(c.fValue.getValue(), "40.0000");
+	assert.ok(sv.status().indexOf("唱法：Powerful") >= 0, sv.status());
+	c.fValue.setValue("120"); c.bApply.fire(); sv.tick();
+	assert.strictEqual(sv.curve("vocalMode_Powerful").get(Q), 120);
+	c.fValue.setValue("999"); c.bApply.fire(); sv.tick();
+	assert.strictEqual(sv.curve("vocalMode_Powerful").get(Q), 150);
+});
+
+test("vocal mode with one shared setting is shown as setting + stored value", function () {
+	var sv = mock.load(EDITOR, "en-us"), c = sv.ctx;
+	sv.refs[0].setVoice({ vocalModeParams: { Soft: { pitch: 100, timbre: 100, pronunciation: 100 } } });
+	sv.curve("vocalMode_Soft").add(Q, -20); sv.select("vocalMode_Soft", [Q]); sv.tick();
+	assert.strictEqual(c.fValue.getValue(), "80.0000");
+});
+
+test("vocal mode with different pitch / timbre / pronunciation shows the stored value and says so", function () {
+	var sv = mock.load(EDITOR, "en-us"), c = sv.ctx;
+	sv.refs[0].setVoice({ vocalModeParams: { Soft: { pitch: 100, timbre: 50, pronunciation: 0 } } });
+	sv.curve("vocalMode_Soft").add(Q, 30); sv.select("vocalMode_Soft", [Q]); sv.tick();
+	assert.strictEqual(c.fValue.getValue(), "30.0000");
+	assert.ok(/relative to the vocal mode setting/.test(c.getSidePanelSectionState().rows[1].text));
+});
+
+test("batch: statistics and 'set one value' use shown values", function () {
+	var sv = withTensionDefault(BATCH), c = sv.ctx;
+	sv.select("tension", [0, Q, 2 * Q]); sv.tick();
+	assert.ok(sv.status().indexOf("Min -0.100 · Max 0.310") >= 0, sv.status());
+	c.setVal.setValue("0.5"); c.bSet.fire();
+	[0, Q, 2 * Q].forEach(function (p) { near(sv.curve("tension").get(p), 0.3); });
+});
+
+test("batch: scale around a shown center, transitions and vocal modes", function () {
+	var sv = withTensionDefault(BATCH), c = sv.ctx;
+	sv.select("tension", [0, Q, 2 * Q]); sv.tick();
+	c.factor.setValue("2"); c.center.setValue("0.2"); c.bScale.fire();      // shown 0.2, 0.31, -0.1
+	near(sv.curve("tension").get(0), 0); near(sv.curve("tension").get(Q), 0.22); near(sv.curve("tension").get(2 * Q), -0.6);
+	var v = mock.load(BATCH, "en-us");
+	v.refs[0].setVoice({ vocalModeParams: { Soft: { pitch: 0, timbre: 0, pronunciation: 0 } } });
+	[0, 1, 2].forEach(function (x) { v.curve("vocalMode_Soft").add(x * Q, x * 10); });
+	v.select("vocalMode_Soft", [0, Q, 2 * Q]); v.tick();
+	v.ctx.setVal.setValue("60"); v.ctx.bSet.fire();
+	assert.strictEqual(v.curve("vocalMode_Soft").get(Q), 60);
+});
+
+test("tools: playhead readout shows the shown value", function () {
+	var sv = mock.load(TOOLS, "en-us");
+	sv.refs[0].setVoice({ paramTension: 0.2 });
+	sv.curve("tension").add(0, 0.1); sv.curve("tension").add(4 * Q, 0.1);
+	sv.select("tension", [0]); sv.tick();
+	assert.ok(/Tension = 0\.3000/.test(sv.status()), sv.status());
+});
+
+test("tools: copy keeps the shown value across groups with different voice defaults", function () {
+	var sv = mock.load(TOOLS, "en-us");
+	sv.refs[0].setVoice({ paramTension: 0.2 }); sv.refs[1].setVoice({ paramTension: -0.1 });
+	sv.curve("tension").add(0, 0.1);                 // shown 0.3
+	sv.select("tension", [0]); sv.tick();
+	sv.ctx.tgtParam.setValue(3); sv.ctx.tgtGroup.setValue(1); sv.ctx.dq.setValue("8"); sv.ctx.bCopy.fire();
+	near(sv.chorus.getParameter("tension").get(0), 0.4);   // -0.1 + 0.4 = shown 0.3
+});
+
+test("tools: vocal modes appear in the parameter lists", function () {
+	var sv = mock.load(TOOLS, "zh-cn");
+	sv.refs[0].setVoice({ vocalModeParams: { Soft: { pitch: 0, timbre: 0, pronunciation: 0 } } }); sv.tick(2);
+	var rows = sv.ctx.getSidePanelSectionState().rows, combos = [];
+	rows.forEach(function (r) { (r.columns || []).forEach(function (c) { if (c.choices) { combos.push(c.choices); } }); });
+	assert.ok(combos[0].indexOf("唱法：Soft") >= 0 && combos[1].indexOf("唱法：Soft") >= 0, JSON.stringify(combos[0]));
+});
+
 console.log("\n" + passed + " passed, " + failed + " failed");
 process.exit(failed ? 1 : 0);

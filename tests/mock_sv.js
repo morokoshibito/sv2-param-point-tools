@@ -23,7 +23,7 @@ function widget() {
 }
 
 function automation(type) {
-	var range = type === "loudness" ? [-48, 12] : [-1, 1];
+	var range = type === "loudness" ? [-48, 12] : type.indexOf("vocalMode_") === 0 ? [0, 150] : [-1, 1];
 	return {
 		pts: [],
 		add: function (b, v) {
@@ -78,11 +78,18 @@ function group(name) {
 	return g;
 }
 
+// Default voice settings of a group reference. Curve points store offsets from these defaults.
+function defaultVoice() {
+	return { paramLoudness: 0, paramTension: 0, paramBreathiness: 0, paramGender: 0, paramToneShift: 0, vocalModeParams: {} };
+}
+
 function reference(grp, offsetQn) {
-	var state = { dead: false };
+	var state = { dead: false }, voice = defaultVoice();
 	var r = guard({
 		getTarget: function () { return grp; },
-		getTimeOffset: function () { return offsetQn * Q; }
+		getTimeOffset: function () { return offsetQn * Q; },
+		getVoice: function () { return JSON.parse(JSON.stringify(voice)); },
+		setVoice: function (v) { Object.keys(v).forEach(function (k) { voice[k] = v[k]; }); }
 	}, "NoteGroupReference", state);
 	r._state = state;
 	return r;

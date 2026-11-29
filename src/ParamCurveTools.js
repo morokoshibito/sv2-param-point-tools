@@ -41,12 +41,18 @@ function playhead() {
 	return { sec: sec, abs: abs, local: abs - offset() };
 }
 
+var paramCount = 0;
 function refresh() {
 	syncGroups();
 	syncSelection();
+	if (PARAMS.length !== paramCount) {            // vocal modes found: rebuild the parameter lists
+		paramCount = PARAMS.length;
+		try { SV.refreshSidePanel(); } catch (e) {}
+	}
 	var p = phIndex(), ph = playhead();
+	var shown = toAbs(automation(p).get(ph.local), baseOf(p));   // the value SV shows
 	status.setValue(T("Playhead %1 · %2 s", mbText(ph.abs), fx(ph.sec, 3)) + "\n" +
-		pName(p) + " = " + fx(automation(p).get(ph.local), 4) + (PARAMS[p].unit ? " " + pUnit(p) : "") + msgLine());
+		pName(p) + " = " + fx(shown, 4) + (PARAMS[p].unit ? " " + pUnit(p) : "") + msgLine());
 }
 
 // read the selection fresh; called by refresh() and before every action
@@ -143,14 +149,16 @@ function copy() {
 	var srcAuto = automation(st.param), dstAuto = autoOf(dst, tp), srcOff = offset(), dstOff = offsetOf(dst);
 	var sr = rangeOf(st.param, srcAuto), tr = rangeOf(tp, dstAuto);
 	var map = mapRange.getValue() && sr && tr;
+	// copy the values SV shows: each group may have different voice defaults
+	var srcBase = baseOf(st.param), dstBase = baseOf(tp, dst);
 
 	var out = [], skipped = 0;
 	for (var i = 0; i < st.pos.length; i++) {
 		var local = Math.round(st.pos[i] + srcOff - dstOff + shift * SV.QUARTER);
 		if (local < 0) { skipped++; continue; }
-		var v = srcAuto.get(st.pos[i]);
+		var v = toAbs(srcAuto.get(st.pos[i]), srcBase);
 		if (map) { v = tr[0] + (v - sr[0]) / (sr[1] - sr[0]) * (tr[1] - tr[0]); }
-		out.push([local, clampValue(tp, v)]);
+		out.push([local, toRel(tp, v, dstBase)]);
 	}
 	if (!out.length) { say(T("All points fall before the start of the target group; nothing copied. Try a larger time offset.")); return; }
 	if (overwrite.getValue()) {

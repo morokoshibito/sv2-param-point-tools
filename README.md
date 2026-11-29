@@ -20,6 +20,8 @@ SV2 的参数曲线只能用鼠标拖动控制点，看不到点的精确位置�
 
 三个脚本互相独立，可以只装需要的。
 
+支持所有普通参数曲线和唱法（Vocal Modes）曲线。面板里的数值都是 SV 曲线上显示的数值：参数曲线实际存的是相对于“声音设置”默认值的偏移量，脚本会自动加上这个默认值再显示，写入时再减回去。
+
 ### 安装
 
 1. 需要 Synthesizer V Studio 2 Pro **2.1.2 或更高版本**（侧栏脚本从这个版本开始支持）。
@@ -40,6 +42,7 @@ SV2 的参数曲线只能用鼠标拖动控制点，看不到点的精确位置�
 - **拖动过程中不能实时显示数值**：SV 在松开鼠标前不提供选区和曲线的新数据，所以松开后才更新。
 - **插值方式（线性/余弦/样条）是整条参数曲线统一设置的**，脚本无法修改，也不能对某一段单独设置。需要局部直线时，可以用“批量调整 → 过渡 → 按密度生成”加密中间点来近似。
 - **撤销（Ctrl+Z）未经验证**：批量操作前建议先保存工程。
+- 唱法的“音高 / 音色 / 发音”三项设置不相同时，没有单一的默认值，面板显示的是曲线存储的相对值，并会注明。
 - 脚本在 SV 中运行时的效果只在自带的模拟环境里测试过，真实环境请以实际使用为准。
 
 ### 许可证
@@ -62,6 +65,8 @@ In SV2 you can only drag parameter control points with the mouse; their exact po
 
 The scripts are independent; install only the ones you need.
 
+All ordinary parameter curves and vocal mode curves are supported. Values in the panels are the values SV shows on the curve: a curve stores offsets from the default in the voice settings, so the scripts add that default when reading and subtract it when writing.
+
 ### Install
 
 1. Requires Synthesizer V Studio 2 Pro **2.1.2 or later** (side panel scripts were added in that version).
@@ -82,6 +87,7 @@ These come from the SV scripting API and cannot be worked around by a script:
 - **No live value while dragging**: SV does not expose the new selection or curve data until the mouse is released.
 - **Interpolation (linear/cosine/spline) is set per parameter curve**, cannot be changed by scripts, and cannot differ per segment. For a local straight line, use Batch → Transition → Generate by density to approximate it with dense points.
 - **Undo (Ctrl+Z) has not been verified**: save your project before batch edits.
+- When a vocal mode's pitch / timbre / pronunciation settings differ there is no single default; the panel then shows the stored offset and says so.
 - Behaviour has been tested in the bundled mock only; please verify in your own SV setup.
 
 ### License

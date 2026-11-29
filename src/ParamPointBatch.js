@@ -38,6 +38,16 @@ function syncSelection() {
 	return pick;
 }
 
+// Every value in this panel is the value SV shows (default from the voice settings + stored
+// offset). getAbs / putAbs convert at the boundary to the curve.
+function getAbs(auto, pos) { return toAbs(auto.get(pos), baseOf(st.param)); }
+// writes a shown value; returns true when it had to be clipped to the range
+function putAbs(auto, pos, abs) {
+	var base = baseOf(st.param), rel = toRel(st.param, abs, base);
+	auto.add(pos, rel);
+	return Math.abs(toAbs(rel, base) - abs) > 1e-9;
+}
+
 function refresh() {
 	var pick = syncSelection();
 	if (!pick) {
@@ -46,7 +56,7 @@ function refresh() {
 	}
 	var auto = automation(st.param), mn = Infinity, mx = -Infinity, sum = 0;
 	for (var i = 0; i < st.pos.length; i++) {
-		var v = auto.get(st.pos[i]);
+		var v = getAbs(auto, st.pos[i]);
 		if (v < mn) { mn = v; } if (v > mx) { mx = v; } sum += v;
 	}
 	var span = (st.pos[st.pos.length - 1] - st.pos[0]) / SV.QUARTER;
@@ -61,7 +71,7 @@ function need(n) {
 
 function pairs() {
 	var auto = automation(st.param), out = [];
-	for (var i = 0; i < st.pos.length; i++) { out.push([st.pos[i], auto.get(st.pos[i])]); }
+	for (var i = 0; i < st.pos.length; i++) { out.push([st.pos[i], getAbs(auto, st.pos[i])]); }
 	return out;
 }
 
@@ -70,7 +80,7 @@ function rewrite(olds, news) {
 	var auto = automation(st.param), kept = [];
 	for (var i = 0; i < olds.length; i++) { auto.remove(olds[i][0]); }
 	for (var j = 0; j < news.length; j++) {
-		auto.add(news[j][0], news[j][1]);
+		putAbs(auto, news[j][0], news[j][1]);
 		if (kept.indexOf(news[j][0]) < 0) { kept.push(news[j][0]); }
 	}
 	var oldPos = [];
@@ -83,9 +93,9 @@ function setAll() {
 	if (!need(1)) { return; }
 	var v = num(setVal);
 	if (isNaN(v)) { say(T("Invalid value.")); return; }
-	v = clampValue(st.param, v);
 	var auto = automation(st.param);
-	for (var i = 0; i < st.pos.length; i++) { auto.add(st.pos[i], v); }
+	for (var i = 0; i < st.pos.length; i++) { putAbs(auto, st.pos[i], v); }
+	v = getAbs(auto, st.pos[0]);                           // after clipping
 	say(T("Set %1 point(s) to %2.", st.pos.length, fx(v, 4)));
 }
 
@@ -101,9 +111,9 @@ function shapeAt(t) {
 function recalc() {
 	if (!need(3)) { return; }
 	var auto = automation(st.param), p = st.pos, p0 = p[0], p1 = p[p.length - 1];
-	var v0 = auto.get(p0), v1 = auto.get(p1);
+	var v0 = getAbs(auto, p0), v1 = getAbs(auto, p1);
 	for (var i = 1; i < p.length - 1; i++) {
-		auto.add(p[i], clampValue(st.param, v0 + (v1 - v0) * shapeAt((p[i] - p0) / (p1 - p0))));
+		putAbs(auto, p[i], v0 + (v1 - v0) * shapeAt((p[i] - p0) / (p1 - p0)));
 	}
 	say(T("Recalculated %1 middle point(s).", p.length - 2));
 }
@@ -115,14 +125,14 @@ function generate() {
 	if (isNaN(d) || d <= 0) { say(T("Invalid density.")); return; }
 	var auto = automation(st.param), p0 = st.pos[0], p1 = st.pos[st.pos.length - 1];
 	if (p1 <= p0) { say(T("The first and last points are at the same position.")); return; }
-	var v0 = auto.get(p0), v1 = auto.get(p1);
+	var v0 = getAbs(auto, p0), v1 = getAbs(auto, p1);
 	var n = Math.max(1, Math.round((p1 - p0) / SV.QUARTER * d));
 	var all = sortedPoints(auto), removed = 0;
 	for (var j = 0; j < all.length; j++) { if (all[j][0] > p0 && all[j][0] < p1) { auto.remove(all[j][0]); removed++; } }
 	var news = [p0];
 	for (var m = 1; m < n; m++) {
 		var np = Math.round(p0 + (p1 - p0) * m / n);
-		auto.add(np, clampValue(st.param, v0 + (v1 - v0) * shapeAt(m / n)));
+		putAbs(auto, np, v0 + (v1 - v0) * shapeAt(m / n));
 		news.push(np);
 	}
 	news.push(p1);
@@ -145,9 +155,7 @@ function scale() {
 	}
 	var auto = automation(st.param), clipped = 0;
 	for (var j = 0; j < ps.length; j++) {
-		var raw = c + (ps[j][1] - c) * k, v = clampValue(st.param, raw);
-		if (v !== raw) { clipped++; }
-		auto.add(ps[j][0], v);
+		if (putAbs(auto, ps[j][0], c + (ps[j][1] - c) * k)) { clipped++; }
 	}
 	say(clipped ? T("Scaled by %1 around %2; %3 point(s) were clipped to the range.", k, fx(c, 3), clipped)
 		: T("Scaled by %1 around %2.", k, fx(c, 3)));

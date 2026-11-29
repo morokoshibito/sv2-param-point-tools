@@ -87,11 +87,14 @@
   "Value": "値",
   "Value (%1)": "値（%1）",
   "Vibrato Envelope": "ビブラート包絡",
+  "Vocal mode: %1": "ボーカルモード：%1",
   "Voicing": "有声性",
   "Whole curve: %1 -> %2 point(s).": "カーブ全体：%1 -> %2 個の点。",
   "bar %1": "%1 小節",
   "cents": "セント",
   "dB": "dB",
   "no range limit": "範囲制限なし",
+  "relative to the vocal mode setting": "ボーカルモード設定からの相対値",
+  "voice default %1": "ボイス設定の基準 %1",
   "x": "倍"
 }

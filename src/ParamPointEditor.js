@@ -25,8 +25,8 @@ var fValue = W(""), fMeasure = W(""), fBeat = W(""), fQn = W(""), fSec = W("");
 var bApply = W(0), bRevert = W(0), bPrev = W(0), bNext = W(0);
 var FIELDS = { value: fValue, measure: fMeasure, beat: fBeat, qn: fQn, sec: fSec };
 
-var st = { param: -1, pos: null, group: "" };
-var written = {}, lastKey = "", forceWrite = false, pendingPos = null, panelParam = -2;
+var st = { param: -1, pos: null, group: "", base: 0 };
+var written = {}, lastKey = "", forceWrite = false, pendingPos = null, panelParam = "";
 
 function setText(k, t) { written[k] = t; FIELDS[k].setValue(t); }
 function dirty(k) { return String(FIELDS[k].getValue()) !== written[k]; }
@@ -86,7 +86,8 @@ function refresh() {
 		pendingPos = null;
 	}
 	var auto = automation(st.param);
-	var value = auto.get(st.pos);
+	st.base = baseOf(st.param);
+	var value = toAbs(auto.get(st.pos), st.base);          // the value SV shows, not the stored offset
 	var pts = sortedPoints(auto), ci = -1;
 	for (var j = 0; j < pts.length; j++) { if (Math.abs(pts[j][0] - st.pos) < 1) { ci = j; } }
 
@@ -106,8 +107,9 @@ function refresh() {
 }
 
 function rebuildIfNeeded() {
-	if (st.param !== panelParam) {
-		panelParam = st.param;
+	var k = st.param + "|" + (st.param >= 0 ? st.base : "");
+	if (k !== panelParam) {
+		panelParam = k;
 		try { SV.refreshSidePanel(); } catch (e) {}
 	}
 }
@@ -131,7 +133,7 @@ function apply() {
 	var abs = targetPosition(st.pos + off);
 	var v = num(fValue);
 	if (isNaN(abs) || isNaN(v)) { say(T("Invalid number.")); return; }
-	v = clampValue(st.param, v);
+	v = toRel(st.param, v, baseOf(st.param));             // shown value -> stored offset
 	var newPos = Math.max(0, Math.round(abs - off));
 	var auto = automation(st.param);
 	if (newPos !== st.pos) { auto.remove(st.pos); }
@@ -166,7 +168,9 @@ function getSidePanelSectionState() {
 	if (st.param >= 0) {
 		var p = PARAMS[st.param];
 		var range = (p.min !== null) ? p.min + " ~ " + p.max : T("no range limit");
-		vl = T("Value (%1)", (p.unit ? pUnit(st.param) + ", " : "") + range);
+		var note = st.base === null ? "; " + T("relative to the vocal mode setting")
+			: (st.base !== 0 ? "; " + T("voice default %1", fx(st.base, 3)) : "");
+		vl = T("Value (%1)", (p.unit ? pUnit(st.param) + ", " : "") + range + note);
 	}
 	return {
 		"title": T("Param Point Editor"),

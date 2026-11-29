@@ -87,11 +87,14 @@
   "Value": "數值",
   "Value (%1)": "數值（%1）",
   "Vibrato Envelope": "顫音包絡",
+  "Vocal mode: %1": "唱法：%1",
   "Voicing": "清濁",
   "Whole curve: %1 -> %2 point(s).": "整條曲線：%1 -> %2 個點。",
   "bar %1": "第 %1 小節",
   "cents": "音分",
   "dB": "dB",
   "no range limit": "無範圍限制",
+  "relative to the vocal mode setting": "相對於唱法設定",
+  "voice default %1": "聲音設定基準 %1",
   "x": "倍"
 }

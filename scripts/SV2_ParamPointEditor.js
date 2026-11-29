@@ -30,18 +30,21 @@ function T(s) {
 }
 
 // ------------------------------------------------------------------ common
+// voiceKey: the matching default in the note group's voice settings (NoteGroupReference#getVoice).
 var PARAMS = [
 	{ type: "pitchDelta",   name: "Pitch Deviation",  unit: "cents", min: -1200, max: 1200 },
 	{ type: "vibratoEnv",   name: "Vibrato Envelope", unit: "x",     min: 0,     max: 2 },
-	{ type: "loudness",     name: "Loudness",         unit: "dB",    min: -48,   max: 12 },
-	{ type: "tension",      name: "Tension",          unit: "",      min: -1,    max: 1 },
-	{ type: "breathiness",  name: "Breathiness",      unit: "",      min: -1,    max: 1 },
+	{ type: "loudness",     name: "Loudness",         unit: "dB",    min: -48,   max: 12, voiceKey: "paramLoudness" },
+	{ type: "tension",      name: "Tension",          unit: "",      min: -1,    max: 1,  voiceKey: "paramTension" },
+	{ type: "breathiness",  name: "Breathiness",      unit: "",      min: -1,    max: 1,  voiceKey: "paramBreathiness" },
 	{ type: "voicing",      name: "Voicing",          unit: "",      min: 0,     max: 1 },
-	{ type: "gender",       name: "Gender",           unit: "",      min: -1,    max: 1 },
-	{ type: "toneShift",    name: "Tone Shift",       unit: "",      min: null,  max: null },
+	{ type: "gender",       name: "Gender",           unit: "",      min: -1,    max: 1,  voiceKey: "paramGender" },
+	{ type: "toneShift",    name: "Tone Shift",       unit: "",      min: null,  max: null, voiceKey: "paramToneShift" },
 	{ type: "mouthOpening", name: "Mouth Opening",    unit: "",      min: null,  max: null }
 ];
-function pName(i) { return T(PARAMS[i].name); }
+// Vocal modes (vocalMode_<Name>) are appended by syncParams(). Entries are only ever appended,
+// so an index into PARAMS stays valid while the script runs.
+function pName(i) { return PARAMS[i].vocalMode ? T("Vocal mode: %1", PARAMS[i].vocalMode) : T(PARAMS[i].name); }
 function pUnit(i) { return PARAMS[i].unit ? T(PARAMS[i].unit) : ""; }
 
 function W(v) { var w = SV.create("WidgetValue"); w.setValue(v); return w; }
@@ -70,6 +73,79 @@ function clampValue(pIdx, v) {
 	return v;
 }
 
+// ------------------------------------------------------------------ vocal modes
+function capitalizeParts(name) {
+	var parts = name.split("_");
+	for (var i = 0; i < parts.length; i++) { parts[i] = parts[i].charAt(0).toUpperCase() + parts[i].slice(1).toLowerCase(); }
+	return parts.join("_");
+}
+
+// vocal mode names from the voice settings of the open group and of its track's main group
+function vocalModeNames(ref) {
+	var names = [];
+	function add(voice) {
+		var vm = voice && voice.vocalModeParams;
+		if (!vm) { return; }
+		for (var k in vm) { if (vm.hasOwnProperty(k) && names.indexOf(k) < 0) { names.push(k); } }
+	}
+	try { add(ref.getVoice()); } catch (e) {}
+	try { add(SV.getMainEditor().getCurrentTrack().getGroupReference(0).getVoice()); } catch (e2) {}
+	return names;
+}
+
+// parameter type for a vocal mode: the name as written, else with each part capitalized
+function vocalModeType(ref, name) {
+	var base = name.replace(/\s+/g, "_"), cands = [base, capitalizeParts(base)];
+	for (var i = 0; i < cands.length; i++) {
+		try { if (ref.getTarget().getParameter("vocalMode_" + cands[i])) { return "vocalMode_" + cands[i]; } } catch (e) {}
+	}
+	return null;
+}
+
+// add vocal modes found in the voice settings; returns true when the list grew
+function syncParams(ref) {
+	var grew = false, names = vocalModeNames(ref);
+	for (var i = 0; i < names.length; i++) {
+		var known = false;
+		for (var j = 0; j < PARAMS.length; j++) { if (PARAMS[j].vocalMode === names[i]) { known = true; } }
+		if (known) { continue; }
+		var type = vocalModeType(ref, names[i]);
+		if (!type) { continue; }
+		var lo = 0, hi = 150;
+		try { var r = ref.getTarget().getParameter(type).getDefinition().range; if (r && r[1] > r[0]) { lo = r[0]; hi = r[1]; } } catch (e) {}
+		PARAMS.push({ type: type, name: names[i], vocalMode: names[i], unit: "", min: lo, max: hi });
+		grew = true;
+	}
+	return grew;
+}
+
+// ------------------------------------------------------------------ absolute values
+// Curve points are stored as offsets from the note group's default voice settings, so the
+// value SV shows = default + stored value. baseOf() returns that default (0 when there is
+// none), or null for a vocal mode whose pitch / timbre / pronunciation settings differ
+// (then there is no single default and the stored value is shown as it is).
+function baseOf(pIdx, ref) {
+	var p = PARAMS[pIdx], voice;
+	try { voice = (ref || groupRef()).getVoice(); } catch (e) { return 0; }
+	if (!voice) { return 0; }
+	if (p.voiceKey) { return typeof voice[p.voiceKey] === "number" ? voice[p.voiceKey] : 0; }
+	if (p.vocalMode) {
+		var m = voice.vocalModeParams && voice.vocalModeParams[p.vocalMode];
+		if (!m) { return 0; }
+		if (m.pitch === m.timbre && m.timbre === m.pronunciation && typeof m.pitch === "number") { return m.pitch; }
+		return null;
+	}
+	return 0;
+}
+function toAbs(rel, base) { return base === null ? rel : rel + base; }
+// absolute value -> stored value, kept inside the parameter's range both ways
+function toRel(pIdx, abs, base) {
+	var r = base === null ? clampValue(pIdx, abs) : clampValue(pIdx, abs) - base;
+	return clampValue(pIdx, r);
+}
+// a stored value that is valid as stored and as shown
+function clampStored(pIdx, rel, base) { return toRel(pIdx, toAbs(rel, base), base); }
+
 function sortedPoints(auto) {
 	var pts = auto.getAllPoints();
 	pts.sort(function (a, b) { return a[0] - b[0]; });
@@ -91,6 +167,7 @@ function mbText(blick) {
 
 // first parameter with selected points: {p, pos: sorted group-local positions, others}
 function scanSelection() {
+	try { syncParams(groupRef()); } catch (e) {}
 	var sel = selection();
 	var pick = null, others = 0;
 	for (var i = 0; i < PARAMS.length; i++) {
@@ -144,8 +221,8 @@ var fValue = W(""), fMeasure = W(""), fBeat = W(""), fQn = W(""), fSec = W("");
 var bApply = W(0), bRevert = W(0), bPrev = W(0), bNext = W(0);
 var FIELDS = { value: fValue, measure: fMeasure, beat: fBeat, qn: fQn, sec: fSec };
 
-var st = { param: -1, pos: null, group: "" };
-var written = {}, lastKey = "", forceWrite = false, pendingPos = null, panelParam = -2;
+var st = { param: -1, pos: null, group: "", base: 0 };
+var written = {}, lastKey = "", forceWrite = false, pendingPos = null, panelParam = "";
 
 function setText(k, t) { written[k] = t; FIELDS[k].setValue(t); }
 function dirty(k) { return String(FIELDS[k].getValue()) !== written[k]; }
@@ -205,7 +282,8 @@ function refresh() {
 		pendingPos = null;
 	}
 	var auto = automation(st.param);
-	var value = auto.get(st.pos);
+	st.base = baseOf(st.param);
+	var value = toAbs(auto.get(st.pos), st.base);          // the value SV shows, not the stored offset
 	var pts = sortedPoints(auto), ci = -1;
 	for (var j = 0; j < pts.length; j++) { if (Math.abs(pts[j][0] - st.pos) < 1) { ci = j; } }
 
@@ -225,8 +303,9 @@ function refresh() {
 }
 
 function rebuildIfNeeded() {
-	if (st.param !== panelParam) {
-		panelParam = st.param;
+	var k = st.param + "|" + (st.param >= 0 ? st.base : "");
+	if (k !== panelParam) {
+		panelParam = k;
 		try { SV.refreshSidePanel(); } catch (e) {}
 	}
 }
@@ -250,7 +329,7 @@ function apply() {
 	var abs = targetPosition(st.pos + off);
 	var v = num(fValue);
 	if (isNaN(abs) || isNaN(v)) { say(T("Invalid number.")); return; }
-	v = clampValue(st.param, v);
+	v = toRel(st.param, v, baseOf(st.param));             // shown value -> stored offset
 	var newPos = Math.max(0, Math.round(abs - off));
 	var auto = automation(st.param);
 	if (newPos !== st.pos) { auto.remove(st.pos); }
@@ -285,7 +364,9 @@ function getSidePanelSectionState() {
 	if (st.param >= 0) {
 		var p = PARAMS[st.param];
 		var range = (p.min !== null) ? p.min + " ~ " + p.max : T("no range limit");
-		vl = T("Value (%1)", (p.unit ? pUnit(st.param) + ", " : "") + range);
+		var note = st.base === null ? "; " + T("relative to the vocal mode setting")
+			: (st.base !== 0 ? "; " + T("voice default %1", fx(st.base, 3)) : "");
+		vl = T("Value (%1)", (p.unit ? pUnit(st.param) + ", " : "") + range + note);
 	}
 	return {
 		"title": T("Param Point Editor"),
@@ -309,6 +390,7 @@ function getSidePanelSectionState() {
 function getTranslations(langCode) {
 	if (langCode == "zh-cn") {
 		return [
+			["Vocal mode: %1", "唱法：%1"],
 			["Bar %1  Beat %2", "%1 小节 %2 拍"],
 			["Error: %1", "错误：%1"],
 			["%1 · dragging", "%1 · 拖动中"],
@@ -324,6 +406,8 @@ function getTranslations(langCode) {
 			["Already the last point.", "已是最后一个点。"],
 			["Value", "数值"],
 			["no range limit", "无范围限制"],
+			["relative to the vocal mode setting", "相对于唱法设置"],
+			["voice default %1", "声音设置基准 %1"],
 			["Value (%1)", "数值（%1）"],
 			["Param Point Editor", "参数点精确编辑"],
 			["Bar  |  Beat", "小节  |  拍"],
@@ -348,6 +432,7 @@ function getTranslations(langCode) {
 	}
 	if (langCode == "zh-tw") {
 		return [
+			["Vocal mode: %1", "唱法：%1"],
 			["Bar %1  Beat %2", "第 %1 小節 第 %2 拍"],
 			["Error: %1", "錯誤：%1"],
 			["%1 · dragging", "%1 · 拖曳中"],
@@ -363,6 +448,8 @@ function getTranslations(langCode) {
 			["Already the last point.", "已是最後一個點。"],
 			["Value", "數值"],
 			["no range limit", "無範圍限制"],
+			["relative to the vocal mode setting", "相對於唱法設定"],
+			["voice default %1", "聲音設定基準 %1"],
 			["Value (%1)", "數值（%1）"],
 			["Param Point Editor", "參數點精確編輯"],
 			["Bar  |  Beat", "小節  |  拍"],
@@ -387,6 +474,7 @@ function getTranslations(langCode) {
 	}
 	if (langCode == "ja-jp") {
 		return [
+			["Vocal mode: %1", "ボーカルモード：%1"],
 			["Bar %1  Beat %2", "%1 小節 %2 拍"],
 			["Error: %1", "エラー：%1"],
 			["%1 · dragging", "%1 · ドラッグ中"],
@@ -402,6 +490,8 @@ function getTranslations(langCode) {
 			["Already the last point.", "最後の点です。"],
 			["Value", "値"],
 			["no range limit", "範囲制限なし"],
+			["relative to the vocal mode setting", "ボーカルモード設定からの相対値"],
+			["voice default %1", "ボイス設定の基準 %1"],
 			["Value (%1)", "値（%1）"],
 			["Param Point Editor", "パラメータ点の精密編集"],
 			["Bar  |  Beat", "小節  |  拍"],
