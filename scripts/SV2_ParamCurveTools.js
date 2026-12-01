@@ -13,7 +13,7 @@ function getClientInfo() {
 		"name": "Param Curve Tools",
 		"category": "Utilities",
 		"author": "morokoshibito",
-		"versionNumber": 4,
+		"versionNumber": 7,
 		"minEditorVersion": 131330,
 		"type": "SidePanelSection"
 	};
@@ -49,7 +49,15 @@ function pUnit(i) { return PARAMS[i].unit ? T(PARAMS[i].unit) : ""; }
 
 function W(v) { var w = SV.create("WidgetValue"); w.setValue(v); return w; }
 function fx(n, d) { return (Math.round(n * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d); }
-function num(w) { return parseFloat(w.getValue()); }
+// Strict number parsing: "1,5", "0.3x" or "12abc" are rejected (NaN) instead of being read as 1, 0.3, 12.
+// Full-width digits, point and signs typed with a Chinese / Japanese input method are accepted.
+function parseNum(text) {
+	var s = String(text).replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+		.replace(/．/g, ".").replace(/[－−]/g, "-").replace(/＋/g, "+").replace(/^\s+|\s+$/g, "");
+	if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s)) { return NaN; }
+	return parseFloat(s);
+}
+function num(w) { return parseNum(w.getValue()); }
 function selection() { return SV.getMainEditor().getSelection(); }
 function groupRef() { return SV.getMainEditor().getCurrentGroup(); }
 function offsetOf(ref) { try { return ref.getTimeOffset(); } catch (e) { return 0; } }
@@ -80,44 +88,247 @@ function capitalizeParts(name) {
 	return parts.join("_");
 }
 
-// vocal mode names from the voice settings of the open group and of its track's main group
-function vocalModeNames(ref) {
+// Vocal mode names cannot be listed through the scripting API, and NoteGroup#getParameter
+// adds a parameter to the note group for any name it is given (it then shows as "N/A" in SV).
+// So getParameter is only called for a vocal mode on a track where it is known to exist:
+//  - it is in the voice settings (vocalModeParams) of a note group on that track, or
+//  - points on that curve were seen selected on that track (getSelectedPoints has no side effects).
+// Names typed by the user are accepted only when selected points are found on that curve.
+// Known names and the tracks they were seen on are saved in the project, shared by all panels.
+var VOCAL_MODES_KEY = "sv2ParamPointTools.vocalModes";            // { "Mellow": ["Track 1", ...] }
+var LEGACY_VOCAL_MODES_KEY = "sv2ParamPointTools.extraVocalModes"; // older versions: unchecked names
+var VM_PREFIX = "vocalMode_";
+
+function isArray(v) { return Object.prototype.toString.call(v) === "[object Array]"; }
+function savedModes() {
+	try {
+		var v = SV.getProject().getScriptData(VOCAL_MODES_KEY);
+		if (v && typeof v === "object" && !isArray(v)) { return v; }
+	} catch (e) {}
+	return {};
+}
+function writeSavedModes(o) { try { SV.getProject().setScriptData(VOCAL_MODES_KEY, o); } catch (e) {} }
+function legacyModes() {
+	try {
+		var v = SV.getProject().getScriptData(LEGACY_VOCAL_MODES_KEY);
+		return isArray(v) ? v.slice(0) : [];
+	} catch (e) { return []; }
+}
+function writeLegacyModes(a) { try { SV.getProject().setScriptData(LEGACY_VOCAL_MODES_KEY, a); } catch (e) {} }
+
+function trackName() { try { return SV.getMainEditor().getCurrentTrack().getName(); } catch (e) { return ""; } }
+
+// vocal mode names in the voice settings of the note groups on the current track
+function voiceVocalModes() {
 	var names = [];
 	function add(voice) {
 		var vm = voice && voice.vocalModeParams;
 		if (!vm) { return; }
 		for (var k in vm) { if (vm.hasOwnProperty(k) && names.indexOf(k) < 0) { names.push(k); } }
 	}
-	try { add(ref.getVoice()); } catch (e) {}
-	try { add(SV.getMainEditor().getCurrentTrack().getGroupReference(0).getVoice()); } catch (e2) {}
+	try { add(groupRef().getVoice()); } catch (e) {}
+	try {
+		var tr = SV.getMainEditor().getCurrentTrack();
+		for (var g = 0; g < tr.getNumGroups(); g++) { add(tr.getGroupReference(g).getVoice()); }
+	} catch (e2) {}
 	return names;
 }
 
-// parameter type for a vocal mode: the name as written, else with each part capitalized
-function vocalModeType(ref, name) {
-	var base = name.replace(/\s+/g, "_"), cands = [base, capitalizeParts(base)];
-	for (var i = 0; i < cands.length; i++) {
-		try { if (ref.getTarget().getParameter("vocalMode_" + cands[i])) { return "vocalMode_" + cands[i]; } } catch (e) {}
+function typeCandidates(name) {
+	var b = String(name).replace(/\s+/g, "_"), c = capitalizeParts(b);
+	return b === c ? [VM_PREFIX + b] : [VM_PREFIX + b, VM_PREFIX + c];
+}
+function sameMode(a, b) { return String(a).replace(/\s+/g, "_").toLowerCase() === String(b).replace(/\s+/g, "_").toLowerCase(); }
+function findVocalMode(name) {
+	for (var j = 0; j < PARAMS.length; j++) { if (PARAMS[j].vocalMode && sameMode(PARAMS[j].vocalMode, name)) { return j; } }
+	return -1;
+}
+// reads the range with getParameter: only where the vocal mode exists (usableOn the current track)
+function setRange(p) {
+	try {
+		var r = groupRef().getTarget().getParameter(p.type).getDefinition().range;
+		if (r && r[1] > r[0]) { p.min = r[0]; p.max = r[1]; }
+	} catch (e) {}
+	p.rangeRead = true;
+}
+// adds an entry (no getParameter call); returns its index
+function addVocalMode(name) {
+	var j = findVocalMode(name);
+	if (j < 0) {
+		var c = typeCandidates(name);
+		PARAMS.push({ type: c[0], cands: c, name: name, vocalMode: name, unit: "", min: 0, max: 150,
+			tracks: {}, saved: false, fromVoice: false, hidden: false, rangeRead: false });
+		j = PARAMS.length - 1;
+	}
+	return j;
+}
+// true when getParameter may be called for this parameter on the named track
+function usableOn(pIdx, tName) {
+	var p = PARAMS[pIdx];
+	return !p.vocalMode || !!p.tracks[tName];
+}
+function seenAnywhere(p) { for (var t in p.tracks) { if (p.tracks.hasOwnProperty(t)) { return true; } } return false; }
+
+// records that the vocal mode exists on the current track, and saves it in the project
+function markSeen(p) {
+	var t = trackName();
+	if (p.tracks[t]) { return; }
+	p.tracks[t] = true;
+	if (p.fromVoice) { return; }
+	var exact = p.type.slice(VM_PREFIX.length), o = savedModes(), list = [];
+	for (var k in o) {
+		if (o.hasOwnProperty(k) && sameMode(k, exact)) {
+			if (isArray(o[k])) { list = list.concat(o[k]); }
+			delete o[k];
+		}
+	}
+	if (list.indexOf(t) < 0) { list.push(t); }
+	o[exact] = list;
+	writeSavedModes(o);
+	var leg = legacyModes(), keep = [];
+	for (var i = 0; i < leg.length; i++) { if (!sameMode(leg[i], exact)) { keep.push(leg[i]); } }
+	if (keep.length !== leg.length) { writeLegacyModes(keep); }
+	p.saved = true;
+}
+
+// Adds vocal modes to PARAMS (append only, so indices stay valid). There is no event for
+// "another note group was opened" or "the voice was changed", so every refresh compares the open
+// group and its vocal mode names with the last check and re-reads at once when they differ;
+// otherwise the whole track is re-read once a second.
+var lastSync = 0, lastVoiceKey = "";
+function currentVoiceKey() {
+	var k = groupKey();
+	try {
+		var vm = groupRef().getVoice().vocalModeParams, n = [];
+		for (var x in vm) { if (vm.hasOwnProperty(x)) { n.push(x); } }
+		k += "|" + n.join(",");
+	} catch (e) {}
+	return k;
+}
+function syncParams() {
+	var now = Date.now(), key = currentVoiceKey();
+	if (key === lastVoiceKey && now - lastSync < 1000) { return; }
+	lastSync = now; lastVoiceKey = key;
+	var v = voiceVocalModes(), o = savedModes(), leg = legacyModes(), t = trackName(), i, p;
+	for (i = 0; i < v.length; i++) {
+		p = PARAMS[addVocalMode(v[i])];
+		p.fromVoice = true; p.hidden = false; p.tracks[t] = true;
+		if (!p.rangeRead) { setRange(p); }
+	}
+	for (var name in o) {
+		if (!o.hasOwnProperty(name)) { continue; }
+		p = PARAMS[addVocalMode(name)];
+		if (!p.saved) { p.saved = true; p.hidden = false; p.type = VM_PREFIX + name; }
+		var tl = isArray(o[name]) ? o[name] : [];
+		for (var j = 0; j < tl.length; j++) { p.tracks[tl[j]] = true; }
+	}
+	for (i = 0; i < leg.length; i++) { addVocalMode(leg[i]); }   // only looked for among selected points
+}
+
+// The selection callback tells that points were selected on *some* parameter curve: SV 2.3
+// reports only "parameter", not which curve. If no known curve then has selected points, the
+// points are on a vocal mode whose name is unknown, and the panel asks for that name.
+// (If a future SV reports the curve name, e.g. "vocalMode_Mellow", it is used directly.)
+var paramSelected = false;                   // points selected on a parameter, not found yet
+function watchSelection() {
+	try {
+		selection().registerSelectionCallback(function (kind, isSelected) {
+			var k = String(kind), m = /^vocalMode_(.+)$/i.exec(k);
+			if (m) { PARAMS[addVocalMode(m[1])].hidden = false; }
+			if (/parameter|point|vocalMode/i.test(k)) { paramSelected = !!isSelected; }
+		});
+		selection().registerClearCallback(function () { paramSelected = false; });
+	} catch (e) {}
+}
+
+function parseNames(text) {
+	var list = String(text).split(/[,，、;；\n]+/), out = [];
+	for (var i = 0; i < list.length; i++) { var n = list[i].replace(/^\s+|\s+$/g, ""); if (n) { out.push(n); } }
+	return out;
+}
+
+// the exact name of a vocal mode that has selected points under one of the spellings of name, or null
+function verifyVocalMode(name) {
+	var c = typeCandidates(name);
+	for (var i = 0; i < c.length; i++) {
+		var got;
+		try { got = selection().getSelectedPoints(c[i]); } catch (e) { continue; }
+		if (got && got.length) { return c[i].slice(VM_PREFIX.length); }
 	}
 	return null;
 }
-
-// add vocal modes found in the voice settings; returns true when the list grew
-function syncParams(ref) {
-	var grew = false, names = vocalModeNames(ref);
+// Adds typed names, but only those with selected points on their curve.
+// Returns { msg, bad }: bad = names not added, left in the box for correction.
+function addTypedVocalModes(text) {
+	var names = parseNames(text), ok = [], bad = [];
+	if (!names.length) { return { msg: T("Type vocal mode names first, separated by commas."), bad: [] }; }
 	for (var i = 0; i < names.length; i++) {
-		var known = false;
-		for (var j = 0; j < PARAMS.length; j++) { if (PARAMS[j].vocalMode === names[i]) { known = true; } }
-		if (known) { continue; }
-		var type = vocalModeType(ref, names[i]);
-		if (!type) { continue; }
-		var lo = 0, hi = 150;
-		try { var r = ref.getTarget().getParameter(type).getDefinition().range; if (r && r[1] > r[0]) { lo = r[0]; hi = r[1]; } } catch (e) {}
-		PARAMS.push({ type: type, name: names[i], vocalMode: names[i], unit: "", min: lo, max: hi });
-		grew = true;
+		var exact = verifyVocalMode(names[i]);
+		if (exact === null) { bad.push(names[i]); continue; }
+		var p = PARAMS[addVocalMode(exact)];
+		p.type = VM_PREFIX + exact; p.hidden = false;
+		markSeen(p);
+		if (!p.rangeRead) { setRange(p); }
+		ok.push(exact);
 	}
-	return grew;
+	var msg = [];
+	if (ok.length) { msg.push(T("Added vocal modes: %1", ok.join(", "))); }
+	if (bad.length) { msg.push(T("Not added: %1. Select a point on that vocal mode's curve first, and type the name as shown in SV.", bad.join(", "))); }
+	return { msg: msg.join(" "), bad: bad };
 }
+// Forgets saved names (a typo, or a vocal mode no longer used). Returns the message.
+function removeVocalModes(text) {
+	var names = parseNames(text), voice = voiceVocalModes(), o = savedModes(), leg = legacyModes();
+	var done = [], missing = [], blocked = [], i, k;
+	if (!names.length) { return T("Type vocal mode names first, separated by commas."); }
+	for (i = 0; i < names.length; i++) {
+		var n = names[i], inVoice = false, found = false;
+		for (k = 0; k < voice.length; k++) { if (sameMode(voice[k], n)) { inVoice = true; } }
+		if (inVoice) { blocked.push(n); continue; }
+		for (k in o) { if (o.hasOwnProperty(k) && sameMode(k, n)) { delete o[k]; found = true; } }
+		var keep = [];
+		for (k = 0; k < leg.length; k++) { if (sameMode(leg[k], n)) { found = true; } else { keep.push(leg[k]); } }
+		leg = keep;
+		var j = findVocalMode(n);
+		if (j >= 0) { PARAMS[j].hidden = true; PARAMS[j].saved = false; PARAMS[j].tracks = {}; }
+		(found || j >= 0 ? done : missing).push(n);
+	}
+	writeSavedModes(o); writeLegacyModes(leg);
+	var msg = [];
+	if (done.length) { msg.push(T("Removed vocal modes: %1", done.join(", "))); }
+	if (missing.length) { msg.push(T("Not in the list: %1", missing.join(", "))); }
+	if (blocked.length) { msg.push(T("From the voice settings, cannot be removed: %1", blocked.join(", "))); }
+	return msg.join(" ");
+}
+// names saved in the project, unchecked ones from older versions marked
+function savedModesText() {
+	var o = savedModes(), leg = legacyModes(), out = [];
+	for (var k in o) { if (o.hasOwnProperty(k)) { out.push(k); } }
+	for (var i = 0; i < leg.length; i++) { out.push(T("%1 (unconfirmed)", leg[i])); }
+	return out.length ? T("Saved vocal modes: %1", out.join(", ")) : T("Saved vocal modes: none");
+}
+
+// prompt shown by Point Editor and Point Batch while points sit on an unknown vocal mode
+var vmName = W(""), bVmAdd = W(0), promptShown = false;
+function promptActive() { return paramSelected; }
+// true when the prompt appeared or disappeared (the panel must be rebuilt)
+function promptChanged() {
+	var a = promptActive();
+	if (a === promptShown) { return false; }
+	promptShown = a; return true;
+}
+function vocalModePromptRows() {
+	if (!promptShown) { return []; }
+	return [label(T("Points on a vocal mode that was not recognised? Type its name as shown in SV:")),
+		row([box(vmName, 0.65), btn(T("Add"), bVmAdd, 0.35)])];
+}
+bVmAdd.setValueChangeCallback(function () {
+	try {
+		var r = addTypedVocalModes(vmName.getValue());
+		vmName.setValue(r.bad.join(", "));
+		say(r.msg);
+	} catch (e) { say(T("Error: %1", e)); }
+});
 
 // ------------------------------------------------------------------ absolute values
 // Curve points are stored as offsets from the note group's default voice settings, so the
@@ -130,7 +341,8 @@ function baseOf(pIdx, ref) {
 	if (!voice) { return 0; }
 	if (p.voiceKey) { return typeof voice[p.voiceKey] === "number" ? voice[p.voiceKey] : 0; }
 	if (p.vocalMode) {
-		var m = voice.vocalModeParams && voice.vocalModeParams[p.vocalMode];
+		var m = null, vm = voice.vocalModeParams || {};
+		for (var k in vm) { if (vm.hasOwnProperty(k) && sameMode(k, p.vocalMode)) { m = vm[k]; } }
 		if (!m) { return 0; }
 		if (m.pitch === m.timbre && m.timbre === m.pronunciation && typeof m.pitch === "number") { return m.pitch; }
 		return null;
@@ -167,20 +379,31 @@ function mbText(blick) {
 
 // first parameter with selected points: {p, pos: sorted group-local positions, others}
 function scanSelection() {
-	try { syncParams(groupRef()); } catch (e) {}
+	try { syncParams(); } catch (e) {}
 	var sel = selection();
 	var pick = null, others = 0;
 	for (var i = 0; i < PARAMS.length; i++) {
-		var arr;
-		try { arr = sel.getSelectedPoints(PARAMS[i].type); } catch (e) { continue; }
-		if (!arr || !arr.length) { continue; }
+		var p = PARAMS[i], cands = p.cands || [p.type], arr = null;
+		if (p.hidden) { continue; }
+		if (p.vocalMode && p.saved) { cands = [p.type]; }                    // exact name known
+		for (var c = 0; c < cands.length; c++) {
+			var got;
+			try { got = sel.getSelectedPoints(cands[c]); } catch (e) { continue; }
+			if (got && got.length) {
+				arr = got;
+				if (p.type !== cands[c]) { p.type = cands[c]; p.rangeRead = false; }   // this spelling has the points
+				if (p.vocalMode) { markSeen(p); if (!p.rangeRead) { setRange(p); } }
+				break;
+			}
+		}
+		if (!arr) { continue; }
 		if (pick) { others++; continue; }
 		var pos = [];
 		for (var j = 0; j < arr.length; j++) { pos.push((arr[j] instanceof Array) ? arr[j][0] : arr[j]); }
 		pos.sort(function (a, b) { return a - b; });
 		pick = { p: i, pos: pos };
 	}
-	if (pick) { pick.others = others; }
+	if (pick) { pick.others = others; paramSelected = false; }
 	return pick;
 }
 
@@ -213,13 +436,14 @@ function startLoop(ms, f) {
 		try { f(); } catch (e) { say(T("Error: %1", e)); }
 		SV.setTimeout(ms, loop);
 	}
-	SV.setTimeout(START_DELAY_MS, loop);
+	SV.setTimeout(START_DELAY_MS, function () { watchSelection(); loop(); });
 }
 
 var status = W("");
 var phParam = W(2), bInsert = W(0);
 var threshold = W("0.002"), bSimplify = W(0);
 var tgtParam = W(3), tgtGroup = W(0), dq = W("0"), mapRange = W(false), overwrite = W(false), bCopy = W(0);
+var extraNames = W(""), bAddNames = W(0), bRemoveNames = W(0), savedInfo = W("");
 
 var st = { param: -1, pos: [] };
 // The group list is read from the project on every refresh. NoteGroupReference
@@ -227,50 +451,76 @@ var st = { param: -1, pos: [] };
 // ("cannot access a deleted NoteGroupReference"), so copy() looks the target up again.
 var groupNames = [], groupSig = null;
 
-function names() { var n = []; for (var i = 0; i < PARAMS.length; i++) { n.push(pName(i)); } return n; }
+// The parameter lists show ordinary parameters and the vocal modes known to exist (in the voice
+// settings, or seen selected / added by the user). Combo values are positions in this list.
+function visible() {
+	var v = [];
+	for (var i = 0; i < PARAMS.length; i++) {
+		var p = PARAMS[i];
+		if (!p.vocalMode || (!p.hidden && (p.saved || p.fromVoice || seenAnywhere(p)))) { v.push(i); }
+	}
+	return v;
+}
+var shown = visible();                                 // the list the combo boxes were built from
+function names() { var n = []; for (var i = 0; i < shown.length; i++) { n.push(pName(shown[i])); } return n; }
+function comboParam(w) { var i = shown[Number(w.getValue())]; return i === undefined ? 0 : i; }
+function setComboParam(w, pIdx) { var k = shown.indexOf(pIdx); w.setValue(k >= 0 ? k : shown.indexOf(2)); }   // 2 = Loudness
 
 // playhead readout follows the parameter of the selected points; otherwise the combo box
-function phIndex() { return st.param >= 0 ? st.param : Number(phParam.getValue()); }
+function phIndex() { return st.param >= 0 ? st.param : comboParam(phParam); }
 
 function playhead() {
 	var sec = SV.getPlayback().getPlayhead(), abs = timeAxis().getBlickFromSeconds(sec);
 	return { sec: sec, abs: abs, local: abs - offset() };
 }
 
-var paramCount = 0;
+// rebuild the parameter lists when vocal modes appear; keep both combo boxes on the same parameter
+function syncParamLists() {
+	var v = visible();
+	if (v.join(",") === shown.join(",")) { return; }
+	var ph = comboParam(phParam), tg = comboParam(tgtParam);
+	shown = v; setComboParam(phParam, ph); setComboParam(tgtParam, tg);
+	try { SV.refreshSidePanel(); } catch (e) {}
+}
+
 function refresh() {
 	syncGroups();
 	syncSelection();
-	if (PARAMS.length !== paramCount) {            // vocal modes found: rebuild the parameter lists
-		paramCount = PARAMS.length;
-		try { SV.refreshSidePanel(); } catch (e) {}
+	syncParamLists();
+	var p = phIndex(), ph = playhead(), line;
+	if (usableOn(p, trackName())) {
+		var shown = toAbs(automation(p).get(ph.local), baseOf(p));   // the value SV shows
+		line = pName(p) + " = " + fx(shown, 4) + (PARAMS[p].unit ? " " + pUnit(p) : "");
+	} else {
+		line = pName(p) + ": " + notSeenText();
 	}
-	var p = phIndex(), ph = playhead();
-	var shown = toAbs(automation(p).get(ph.local), baseOf(p));   // the value SV shows
-	status.setValue(T("Playhead %1 · %2 s", mbText(ph.abs), fx(ph.sec, 3)) + "\n" +
-		pName(p) + " = " + fx(shown, 4) + (PARAMS[p].unit ? " " + pUnit(p) : "") + msgLine());
+	status.setValue(T("Playhead %1 · %2 s", mbText(ph.abs), fx(ph.sec, 3)) + "\n" + line + msgLine());
+	savedInfo.setValue(savedModesText());
 }
 
 // read the selection fresh; called by refresh() and before every action
 function syncSelection() {
 	var pick = scanSelection();
 	if (pick) {
-		if (pick.p !== st.param) { phParam.setValue(pick.p); }
+		if (pick.p !== st.param) { syncParamLists(); setComboParam(phParam, pick.p); }
 		st.param = pick.p; st.pos = pick.pos;
 	} else { st.param = -1; st.pos = []; }
 }
 
 function insertAtPlayhead() {
 	var p = phIndex(), ph = playhead();
+	if (!usableOn(p, trackName())) { say(pName(p) + ": " + notSeenText()); return; }
 	if (ph.local < 0) { say(T("The playhead is before the start of the current group.")); return; }
 	var pos = Math.round(ph.local), auto = automation(p);
 	auto.add(pos, auto.get(pos));
 	reselect(p, st.param === p ? st.pos.slice(0) : [], [pos]);
-	say(T("Inserted a point (keeps the curve value, shape unchanged)."));
+	say(T("Inserted a point at the current curve value."));
 }
 
 function simplify() {
-	var p = phIndex(), auto = automation(p), th = num(threshold);
+	var p = phIndex();
+	if (!usableOn(p, trackName())) { say(pName(p) + ": " + notSeenText()); return; }
+	var auto = automation(p), th = num(threshold);
 	if (isNaN(th) || th <= 0) { say(T("Invalid threshold.")); return; }
 	var all = sortedPoints(auto);
 	if (all.length < 3) { say(T("Too few points to simplify.")); return; }
@@ -294,7 +544,7 @@ function listGroups() {
 			var ref = track.getGroupReference(g);
 			var label = track.getName() + " / " + (g === 0 ? T("Main group") :
 				ref.getTarget().getName() + " @ " + T("bar %1", blickToMB(offsetOf(ref)).measure));
-			out.push({ ref: ref, label: label });
+			out.push({ ref: ref, label: label, track: track.getName() });
 		}
 	}
 	return out;
@@ -336,36 +586,48 @@ function rangeOf(pIdx, auto) {
 
 function copy() {
 	if (st.param < 0) { say(T("Select the points to copy first.")); return; }
-	var gi = Number(tgtGroup.getValue()), tp = Number(tgtParam.getValue()), shift = num(dq);
+	var gi = Number(tgtGroup.getValue()), tp = comboParam(tgtParam), shift = num(dq);
 	// look the target up again right now; never reuse a reference from an earlier refresh
-	var list = listGroups(), label = groupNames[gi], dst = null;
-	for (var g = 0; g < list.length; g++) { if (list[g].label === label) { dst = list[g].ref; break; } }
+	var list = listGroups(), label = groupNames[gi], dst = null, dstTrack = "";
+	for (var g = 0; g < list.length; g++) { if (list[g].label === label) { dst = list[g].ref; dstTrack = list[g].track; break; } }
 	if (!dst) { syncGroups(); say(T("The target group no longer exists; please choose another one.")); return; }
 	if (isNaN(shift)) { say(T("Invalid time offset.")); return; }
+	// never call getParameter for a vocal mode on a track where it is not known to exist:
+	// that would add an "N/A" parameter to the target group
+	if (!usableOn(tp, dstTrack)) { say(T("%1 has not been seen on track \"%2\" yet: select one of its points on that track first (draw one if the curve is empty).", pName(tp), dstTrack)); return; }
 	var srcAuto = automation(st.param), dstAuto = autoOf(dst, tp), srcOff = offset(), dstOff = offsetOf(dst);
 	var sr = rangeOf(st.param, srcAuto), tr = rangeOf(tp, dstAuto);
 	var map = mapRange.getValue() && sr && tr;
 	// copy the values SV shows: each group may have different voice defaults
 	var srcBase = baseOf(st.param), dstBase = baseOf(tp, dst);
 
-	var out = [], skipped = 0;
+	var out = [], skipped = 0, clipped = 0;
 	for (var i = 0; i < st.pos.length; i++) {
 		var local = Math.round(st.pos[i] + srcOff - dstOff + shift * SV.QUARTER);
 		if (local < 0) { skipped++; continue; }
 		var v = toAbs(srcAuto.get(st.pos[i]), srcBase);
 		if (map) { v = tr[0] + (v - sr[0]) / (sr[1] - sr[0]) * (tr[1] - tr[0]); }
-		out.push([local, toRel(tp, v, dstBase)]);
+		var rel = toRel(tp, v, dstBase);
+		if (Math.abs(toAbs(rel, dstBase) - v) > 1e-9) { clipped++; }
+		out.push([local, rel]);
 	}
 	if (!out.length) { say(T("All points fall before the start of the target group; nothing copied. Try a larger time offset.")); return; }
+	var ex = sortedPoints(dstAuto), replaced = 0;
 	if (overwrite.getValue()) {
-		var ex = sortedPoints(dstAuto);
 		for (var j = 0; j < ex.length; j++) {
 			if (ex[j][0] >= out[0][0] && ex[j][0] <= out[out.length - 1][0]) { dstAuto.remove(ex[j][0]); }
 		}
+	} else {
+		for (var e = 0; e < ex.length; e++) {
+			for (var o = 0; o < out.length; o++) { if (Math.abs(ex[e][0] - out[o][0]) < 1) { replaced++; break; } }
+		}
 	}
 	for (var k = 0; k < out.length; k++) { dstAuto.add(out[k][0], out[k][1]); }
-	say(skipped ? T("Copied %1 point(s) to %2; skipped %3.", out.length, pName(tp), skipped)
-		: T("Copied %1 point(s) to %2.", out.length, pName(tp)));
+	var msg = [skipped ? T("Copied %1 point(s) to %2; skipped %3.", out.length, pName(tp), skipped)
+		: T("Copied %1 point(s) to %2.", out.length, pName(tp))];
+	if (replaced) { msg.push(T("%1 existing point(s) at the same positions were replaced.", replaced)); }
+	if (clipped) { msg.push(T("%1 value(s) were limited to the target parameter's range.", clipped)); }
+	say(msg.join(" "));
 }
 
 // needsTarget: stop instead of silently copying into another group when the target vanished
@@ -380,6 +642,20 @@ function action(f, needsTarget) {
 bInsert.setValueChangeCallback(action(insertAtPlayhead, false));
 bSimplify.setValueChangeCallback(action(simplify, false));
 bCopy.setValueChangeCallback(action(copy, true));
+bAddNames.setValueChangeCallback(wrap(function () {
+	var r = addTypedVocalModes(extraNames.getValue());
+	extraNames.setValue(r.bad.join(", "));
+	syncParamLists();
+	say(r.msg);
+}));
+bRemoveNames.setValueChangeCallback(wrap(function () {
+	var m = removeVocalModes(extraNames.getValue());
+	extraNames.setValue("");
+	syncParamLists();
+	say(m);
+}));
+
+function notSeenText() { return T("select one of its points on this track first"); }
 
 startLoop(100, refresh);
 
@@ -402,7 +678,11 @@ function getSidePanelSectionState() {
 			row([box(dq, 1.0)]),
 			row([check(T("Convert values by the ranges of both parameters"), mapRange)]),
 			row([check(T("Delete existing points in the target range first"), overwrite)]),
-			row([btn(T("Copy"), bCopy, 1.0)])
+			row([btn(T("Copy"), bCopy, 1.0)]),
+
+			label(T("Other vocal modes: select a point on the curve, then type its name as shown in SV")),
+			row([box(extraNames, 0.5), btn(T("Add"), bAddNames, 0.25), btn(T("Remove"), bRemoveNames, 0.25)]),
+			row([ro(savedInfo, 1.0, 40)])
 		]
 	};
 }
@@ -414,11 +694,22 @@ function getTranslations(langCode) {
 	if (langCode == "zh-cn") {
 		return [
 			["Vocal mode: %1", "唱法：%1"],
-			["Bar %1  Beat %2", "%1 小节 %2 拍"],
+			["Type vocal mode names first, separated by commas.", "请先填写唱法名，用逗号分隔。"],
+			["Added vocal modes: %1", "已添加唱法：%1"],
+			["Not added: %1. Select a point on that vocal mode's curve first, and type the name as shown in SV.", "未添加：%1。请先在该唱法的曲线上选中一个点，并按 SV 里显示的名字填写。"],
+			["Removed vocal modes: %1", "已删除唱法：%1"],
+			["Not in the list: %1", "不在列表中：%1"],
+			["From the voice settings, cannot be removed: %1", "来自声音设置，无法删除：%1"],
+			["%1 (unconfirmed)", "%1（未确认）"],
+			["Saved vocal modes: %1", "已保存的唱法：%1"],
+			["Saved vocal modes: none", "已保存的唱法：无"],
+			["Points on a vocal mode that was not recognised? Type its name as shown in SV:", "选中的点在未识别的唱法上？请输入它在 SV 里显示的名字："],
+			["Add", "添加"],
 			["Error: %1", "错误：%1"],
+			["Bar %1  Beat %2", "%1 小节 %2 拍"],
 			["Playhead %1 · %2 s", "播放头 %1 · %2 s"],
 			["The playhead is before the start of the current group.", "播放头在当前编组开始之前。"],
-			["Inserted a point (keeps the curve value, shape unchanged).", "已插入点（取曲线当前值，形状不变）。"],
+			["Inserted a point at the current curve value.", "已按曲线当前值插入点。"],
 			["Invalid threshold.", "阈值无效。"],
 			["Too few points to simplify.", "点太少，无需简化。"],
 			["Whole curve: %1 -> %2 point(s).", "整条曲线：%1 -> %2 个点。"],
@@ -428,9 +719,13 @@ function getTranslations(langCode) {
 			["The target group no longer exists; please choose another one.", "目标编组已不存在，请重新选择。"],
 			["Select the points to copy first.", "请先选中要复制的点。"],
 			["Invalid time offset.", "时间偏移无效。"],
+			["%1 has not been seen on track \"%2\" yet: select one of its points on that track first (draw one if the curve is empty).", "还没有在轨道“%2”上确认过%1：请先在那条轨道上选中它的一个点（曲线为空就先画一个点）。"],
 			["All points fall before the start of the target group; nothing copied. Try a larger time offset.", "所有点都在目标编组开始之前，未复制。可加大时间偏移。"],
 			["Copied %1 point(s) to %2; skipped %3.", "已复制 %1 个点到%2，跳过 %3 个。"],
 			["Copied %1 point(s) to %2.", "已复制 %1 个点到%2。"],
+			["%1 existing point(s) at the same positions were replaced.", "目标位置上原有的 %1 个点被替换。"],
+			["%1 value(s) were limited to the target parameter's range.", "%1 个值被限制到了目标参数的范围内。"],
+			["select one of its points on this track first", "请先在本轨道上选中它的一个点"],
 			["Param Curve Tools", "参数曲线工具"],
 			["Playhead (uses this parameter when nothing is selected)", "播放头（未选点时读取下面的参数）"],
 			["Insert point at playhead", "在播放头插入点"],
@@ -442,6 +737,8 @@ function getTranslations(langCode) {
 			["Convert values by the ranges of both parameters", "数值按两个参数的范围等比换算"],
 			["Delete existing points in the target range first", "先删除目标范围内原有的点"],
 			["Copy", "复制"],
+			["Other vocal modes: select a point on the curve, then type its name as shown in SV", "其他唱法：先选中该曲线上的点，再按 SV 里显示的名字填写"],
+			["Remove", "删除"],
 			["Pitch Deviation", "音高偏移"],
 			["Vibrato Envelope", "颤音包络"],
 			["Loudness", "响度"],
@@ -459,11 +756,22 @@ function getTranslations(langCode) {
 	if (langCode == "zh-tw") {
 		return [
 			["Vocal mode: %1", "唱法：%1"],
-			["Bar %1  Beat %2", "第 %1 小節 第 %2 拍"],
+			["Type vocal mode names first, separated by commas.", "請先填寫唱法名稱，以逗號分隔。"],
+			["Added vocal modes: %1", "已新增唱法：%1"],
+			["Not added: %1. Select a point on that vocal mode's curve first, and type the name as shown in SV.", "未新增：%1。請先在該唱法的曲線上選取一個點，並按 SV 裡顯示的名稱填寫。"],
+			["Removed vocal modes: %1", "已刪除唱法：%1"],
+			["Not in the list: %1", "不在清單中：%1"],
+			["From the voice settings, cannot be removed: %1", "來自聲音設定，無法刪除：%1"],
+			["%1 (unconfirmed)", "%1（未確認）"],
+			["Saved vocal modes: %1", "已儲存的唱法：%1"],
+			["Saved vocal modes: none", "已儲存的唱法：無"],
+			["Points on a vocal mode that was not recognised? Type its name as shown in SV:", "選取的點在未識別的唱法上？請輸入它在 SV 裡顯示的名稱："],
+			["Add", "新增"],
 			["Error: %1", "錯誤：%1"],
+			["Bar %1  Beat %2", "第 %1 小節 第 %2 拍"],
 			["Playhead %1 · %2 s", "播放頭 %1 · %2 s"],
 			["The playhead is before the start of the current group.", "播放頭在目前群組開始之前。"],
-			["Inserted a point (keeps the curve value, shape unchanged).", "已插入點（取曲線目前的值，形狀不變）。"],
+			["Inserted a point at the current curve value.", "已依曲線目前的值插入點。"],
 			["Invalid threshold.", "閾值無效。"],
 			["Too few points to simplify.", "點太少，無需簡化。"],
 			["Whole curve: %1 -> %2 point(s).", "整條曲線：%1 -> %2 個點。"],
@@ -473,9 +781,13 @@ function getTranslations(langCode) {
 			["The target group no longer exists; please choose another one.", "目標群組已不存在，請重新選擇。"],
 			["Select the points to copy first.", "請先選取要複製的點。"],
 			["Invalid time offset.", "時間偏移無效。"],
+			["%1 has not been seen on track \"%2\" yet: select one of its points on that track first (draw one if the curve is empty).", "尚未在音軌「%2」上確認過%1：請先在那條音軌上選取它的一個點（曲線為空就先畫一個點）。"],
 			["All points fall before the start of the target group; nothing copied. Try a larger time offset.", "所有點都在目標群組開始之前，未複製。可加大時間偏移。"],
 			["Copied %1 point(s) to %2; skipped %3.", "已複製 %1 個點到%2，略過 %3 個。"],
 			["Copied %1 point(s) to %2.", "已複製 %1 個點到%2。"],
+			["%1 existing point(s) at the same positions were replaced.", "目標位置上原有的 %1 個點被取代。"],
+			["%1 value(s) were limited to the target parameter's range.", "%1 個值被限制在目標參數的範圍內。"],
+			["select one of its points on this track first", "請先在本音軌上選取它的一個點"],
 			["Param Curve Tools", "參數曲線工具"],
 			["Playhead (uses this parameter when nothing is selected)", "播放頭（未選取點時讀取下方的參數）"],
 			["Insert point at playhead", "在播放頭插入點"],
@@ -487,6 +799,8 @@ function getTranslations(langCode) {
 			["Convert values by the ranges of both parameters", "數值依兩個參數的範圍等比換算"],
 			["Delete existing points in the target range first", "先刪除目標範圍內原有的點"],
 			["Copy", "複製"],
+			["Other vocal modes: select a point on the curve, then type its name as shown in SV", "其他唱法：先選取該曲線上的點，再按 SV 裡顯示的名稱填寫"],
+			["Remove", "刪除"],
 			["Pitch Deviation", "音高偏差"],
 			["Vibrato Envelope", "顫音包絡"],
 			["Loudness", "響度"],
@@ -504,11 +818,22 @@ function getTranslations(langCode) {
 	if (langCode == "ja-jp") {
 		return [
 			["Vocal mode: %1", "ボーカルモード：%1"],
-			["Bar %1  Beat %2", "%1 小節 %2 拍"],
+			["Type vocal mode names first, separated by commas.", "ボーカルモード名をカンマ区切りで入力してください。"],
+			["Added vocal modes: %1", "ボーカルモードを追加しました：%1"],
+			["Not added: %1. Select a point on that vocal mode's curve first, and type the name as shown in SV.", "追加されませんでした：%1。先にその歌唱スタイルのカーブ上の点を選択し、SV に表示される名前を入力してください。"],
+			["Removed vocal modes: %1", "歌唱スタイルを削除しました：%1"],
+			["Not in the list: %1", "リストにありません：%1"],
+			["From the voice settings, cannot be removed: %1", "ボイス設定由来のため削除できません：%1"],
+			["%1 (unconfirmed)", "%1（未確認）"],
+			["Saved vocal modes: %1", "保存済みの歌唱スタイル：%1"],
+			["Saved vocal modes: none", "保存済みの歌唱スタイル：なし"],
+			["Points on a vocal mode that was not recognised? Type its name as shown in SV:", "認識できないボーカルモードの点を選択中ですか？SV での表示名を入力してください："],
+			["Add", "追加"],
 			["Error: %1", "エラー：%1"],
+			["Bar %1  Beat %2", "%1 小節 %2 拍"],
 			["Playhead %1 · %2 s", "再生位置 %1 · %2 秒"],
 			["The playhead is before the start of the current group.", "再生位置が現在のグループの開始より前にあります。"],
-			["Inserted a point (keeps the curve value, shape unchanged).", "点を挿入しました（カーブの現在値を使用、形は変わりません）。"],
+			["Inserted a point at the current curve value.", "カーブの現在値で点を挿入しました。"],
 			["Invalid threshold.", "しきい値が無効です。"],
 			["Too few points to simplify.", "点が少ないため簡略化の必要はありません。"],
 			["Whole curve: %1 -> %2 point(s).", "カーブ全体：%1 -> %2 個の点。"],
@@ -518,9 +843,13 @@ function getTranslations(langCode) {
 			["The target group no longer exists; please choose another one.", "コピー先のグループは存在しません。別のグループを選択してください。"],
 			["Select the points to copy first.", "先にコピーする点を選択してください。"],
 			["Invalid time offset.", "時間オフセットが無効です。"],
+			["%1 has not been seen on track \"%2\" yet: select one of its points on that track first (draw one if the curve is empty).", "トラック「%2」ではまだ%1を確認していません。先にそのトラックで、そのカーブの点を 1 つ選択してください（カーブが空なら点を 1 つ描いてください）。"],
 			["All points fall before the start of the target group; nothing copied. Try a larger time offset.", "すべての点がコピー先グループの開始より前にあるため、コピーしませんでした。時間オフセットを大きくしてください。"],
 			["Copied %1 point(s) to %2; skipped %3.", "%1 個の点を %2 にコピーしました（%3 個はスキップ）。"],
 			["Copied %1 point(s) to %2.", "%1 個の点を %2 にコピーしました。"],
+			["%1 existing point(s) at the same positions were replaced.", "同じ位置にあった既存の点 %1 個を置き換えました。"],
+			["%1 value(s) were limited to the target parameter's range.", "%1 個の値がコピー先パラメータの範囲内に制限されました。"],
+			["select one of its points on this track first", "先にこのトラックでその点を 1 つ選択してください"],
 			["Param Curve Tools", "パラメータカーブツール"],
 			["Playhead (uses this parameter when nothing is selected)", "再生位置（点が未選択のときは下のパラメータを読み取り）"],
 			["Insert point at playhead", "再生位置に点を挿入"],
@@ -532,6 +861,8 @@ function getTranslations(langCode) {
 			["Convert values by the ranges of both parameters", "両パラメータの範囲に合わせて値を換算"],
 			["Delete existing points in the target range first", "コピー先の範囲にある既存の点を先に削除"],
 			["Copy", "コピー"],
+			["Other vocal modes: select a point on the curve, then type its name as shown in SV", "その他の歌唱スタイル：カーブ上の点を選択してから、SV に表示される名前を入力"],
+			["Remove", "削除"],
 			["Pitch Deviation", "ピッチ偏差"],
 			["Vibrato Envelope", "ビブラート包絡"],
 			["Loudness", "ラウドネス"],

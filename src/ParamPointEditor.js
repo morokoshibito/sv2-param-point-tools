@@ -12,7 +12,7 @@ function getClientInfo() {
 		"name": "Param Point Editor",
 		"category": "Utilities",
 		"author": "morokoshibito",
-		"versionNumber": 8,
+		"versionNumber": 11,
 		"minEditorVersion": 131330,
 		"type": "SidePanelSection"
 	};
@@ -43,20 +43,27 @@ function writeFields(abs, value) {
 
 function clearFields() { for (var k in FIELDS) { setText(k, ""); } }
 
-// target position (project blicks) from whichever box the user edited
+// target position (project blicks) from whichever box the user edited: { pos } or { err }
 function targetPosition(currentAbs) {
 	var n;
 	if (dirty("measure") || dirty("beat")) {
-		var m = Math.round(num(fMeasure)), b = num(fBeat);
-		if (isNaN(m) || isNaN(b)) { return NaN; }
+		var m = num(fMeasure), b = num(fBeat);
+		if (isNaN(m) || isNaN(b)) { return { err: T("Invalid number.") }; }
+		if (m < 1 || m !== Math.floor(m)) { return { err: T("The bar must be a whole number, 1 or more.") }; }
 		var idx = m - 1, marks = timeAxis().getAllMeasureMarks(), mm = marks[0];
 		for (var i = 0; i < marks.length; i++) { if (marks[i].position <= idx) { mm = marks[i]; } }
+		if (b < 1 || b >= mm.numerator + 1) { return { err: T("In bar %1 the beat must be at least 1 and less than %2.", m, mm.numerator + 1) }; }
 		var beatLen = 4 / mm.denominator * SV.QUARTER;
-		return mm.positionBlick + (idx - mm.position) * mm.numerator * beatLen + (b - 1) * beatLen;
+		return { pos: mm.positionBlick + (idx - mm.position) * mm.numerator * beatLen + (b - 1) * beatLen };
 	}
-	if (dirty("qn")) { n = num(fQn); return isNaN(n) ? NaN : n * SV.QUARTER; }
-	if (dirty("sec")) { n = num(fSec); return isNaN(n) ? NaN : timeAxis().getBlickFromSeconds(n); }
-	return currentAbs;
+	if (dirty("qn")) { n = num(fQn); return isNaN(n) ? { err: T("Invalid number.") } : { pos: n * SV.QUARTER }; }
+	if (dirty("sec")) {
+		n = num(fSec);
+		if (isNaN(n)) { return { err: T("Invalid number.") }; }
+		if (n < 0) { return { err: T("That position is before the start of the note group; nothing changed.") }; }
+		return { pos: timeAxis().getBlickFromSeconds(n) };
+	}
+	return { pos: currentAbs };
 }
 
 function refresh() {
@@ -108,7 +115,7 @@ function refresh() {
 
 function rebuildIfNeeded() {
 	var k = st.param + "|" + (st.param >= 0 ? st.base : "");
-	if (k !== panelParam) {
+	if (promptChanged() || k !== panelParam) {
 		panelParam = k;
 		try { SV.refreshSidePanel(); } catch (e) {}
 	}
@@ -130,18 +137,27 @@ function apply() {
 		return;
 	}
 	var off = offset();
-	var abs = targetPosition(st.pos + off);
+	var t = targetPosition(st.pos + off);
+	if (t.err) { say(t.err); return; }
 	var v = num(fValue);
-	if (isNaN(abs) || isNaN(v)) { say(T("Invalid number.")); return; }
-	v = toRel(st.param, v, baseOf(st.param));             // shown value -> stored offset
-	var newPos = Math.max(0, Math.round(abs - off));
-	var auto = automation(st.param);
+	if (isNaN(v)) { say(T("Invalid number.")); return; }
+	var newPos = Math.round(t.pos - off);
+	if (newPos < 0) { say(T("That position is before the start of the note group; nothing changed.")); return; }
+	var auto = automation(st.param), pts = sortedPoints(auto);
+	for (var i = 0; i < pts.length; i++) {
+		if (Math.abs(pts[i][0] - newPos) < 1 && Math.abs(pts[i][0] - st.pos) >= 1) {
+			say(T("There is already another point at that position; nothing changed."));
+			return;
+		}
+	}
+	var base = baseOf(st.param), rel = toRel(st.param, v, base);   // shown value -> stored offset
+	var shownAfter = toAbs(rel, base);
 	if (newPos !== st.pos) { auto.remove(st.pos); }
-	auto.add(newPos, v);
+	auto.add(newPos, rel);
 	reselect(st.param, [st.pos], [newPos]);
 	pendingPos = newPos;
 	forceWrite = true;
-	say(T("Applied."));
+	say(Math.abs(shownAfter - v) > 1e-9 ? T("Applied; the value was limited to %1 (the parameter's range).", fx(shownAfter, 4)) : T("Applied."));
 }
 
 function step(dir) {
@@ -184,6 +200,6 @@ function getSidePanelSectionState() {
 			row([box(fQn, 0.5), box(fSec, 0.5)]),
 			row([btn(T("Apply"), bApply, 0.5), btn(T("Revert"), bRevert, 0.5)]),
 			row([btn(T("<< Previous point"), bPrev, 0.5), btn(T("Next point >>"), bNext, 0.5)])
-		]
+		].concat(vocalModePromptRows())
 	};
 }

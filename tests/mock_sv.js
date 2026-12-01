@@ -72,8 +72,10 @@ function group(name) {
 	var curves = {}, state = { dead: false };
 	var g = guard({
 		getName: function () { return name; },
-		getParameter: function (t) { return curves[t] || (curves[t] = guard(automation(t), "Automation", state)); }
+		// like SV, getParameter is case-insensitive and adds the parameter to the group
+		getParameter: function (t) { var k = String(t).toLowerCase(); return curves[k] || (curves[k] = guard(automation(t), "Automation", state)); }
 	}, "NoteGroup", state);
+	g._types = function () { return Object.keys(curves); };
 	g._state = state;
 	return g;
 }
@@ -98,7 +100,7 @@ function reference(grp, offsetQn) {
 // lang: SV interface language code, e.g. "zh-cn", "en-us"
 function load(scriptPath, lang) {
 	var timers = [];
-	var selected = {};
+	var selected = {}, selectionCallbacks = [], clearCallbacks = [];
 	var dragging = false;
 	var translationsReady = false;   // SV reads getTranslations only after the script has loaded
 	var titlesAtRefresh = [];
@@ -119,10 +121,13 @@ function load(scriptPath, lang) {
 	var chorusRef = addGroup("chorus", 8);
 	var chorus = chorusRef.getTarget();
 	var selection = {
-		getSelectedPoints: function (t) { return (selected[t] || []).slice(); },
-		selectPoints: function (t, a) { selected[t] = (selected[t] || []).concat(a.filter(function (x) { return (selected[t] || []).indexOf(x) < 0; })); },
-		unselectPoints: function (t, a) { selected[t] = (selected[t] || []).filter(function (x) { return a.indexOf(x) < 0; }); },
-		hasUnfinishedEdits: function () { return dragging; }
+		// SV 2.3: getSelectedPoints is case-sensitive ("vocalmode_mellow" finds nothing), getParameter is not
+		getSelectedPoints: function (t) { selectedCalls++; return (selected[String(t)] || []).slice(); },
+		selectPoints: function (t, a) { t = String(t); selected[t] = (selected[t] || []).concat(a.filter(function (x) { return (selected[t] || []).indexOf(x) < 0; })); },
+		unselectPoints: function (t, a) { t = String(t); selected[t] = (selected[t] || []).filter(function (x) { return a.indexOf(x) < 0; }); },
+		hasUnfinishedEdits: function () { return dragging; },
+		registerSelectionCallback: function (f) { selectionCallbacks.push(f); },
+		registerClearCallback: function (f) { clearCallbacks.push(f); }
 	};
 	var mark = { position: 0, positionBlick: 0, numerator: 4, denominator: 4 };
 	var timeAxis = {
@@ -136,7 +141,22 @@ function load(scriptPath, lang) {
 		getNumGroups: function () { return refs.length; },
 		getGroupReference: function (i) { return refs[i]; }
 	};
+	// a second track (another voice), for checks that depend on the track
+	var harmonyRefs = [reference(group("harmony"), 0)];
+	var track2 = {
+		getName: function () { return "Harmony"; },
+		getNumGroups: function () { return harmonyRefs.length; },
+		getGroupReference: function (i) { return harmonyRefs[i]; }
+	};
+	function currentTrack() { return harmonyRefs.indexOf(current) >= 0 ? track2 : track; }
 
+	var scriptData = {};                      // Project#getScriptData / setScriptData (saved with the project)
+	var project = {
+		getTimeAxis: function () { return timeAxis; }, getNumTracks: function () { return 2; }, getTrack: function (i) { return i === 1 ? track2 : track; },
+		getScriptData: function (k) { return scriptData[k] === undefined ? undefined : JSON.parse(JSON.stringify(scriptData[k])); },
+		setScriptData: function (k, v) { scriptData[k] = JSON.parse(JSON.stringify(v)); }
+	};
+	var selectedCalls = 0;
 	var SV = {
 		QUARTER: Q,
 		T: function (s) {
@@ -148,12 +168,12 @@ function load(scriptPath, lang) {
 		setTimeout: function (ms, f) { timers.push(f); },
 		refreshSidePanel: function () { titlesAtRefresh.push({ ready: translationsReady, title: ctx.getSidePanelSectionState().title }); },
 		getPlayback: function () { return { getPlayhead: function () { return 1.25; } }; },
-		getProject: function () { return { getTimeAxis: function () { return timeAxis; }, getNumTracks: function () { return 1; }, getTrack: function () { return track; } }; },
+		getProject: function () { return project; },
 		getMainEditor: function () {
 			return {
 				getSelection: function () { return selection; },
 				getCurrentGroup: function () { return current; },
-				getCurrentTrack: function () { return track; }
+				getCurrentTrack: function () { return currentTrack(); }
 			};
 		}
 	};
@@ -173,11 +193,17 @@ function load(scriptPath, lang) {
 		tick: function (n) { for (var i = 0; i < (n || 1); i++) { var f = timers.shift(); if (f) { f(); } } },
 		curve: function (t) { return current.getTarget().getParameter(t || "loudness"); },
 		refs: refs,
+		harmonyRefs: harmonyRefs,
+		scriptData: scriptData,
+		selectedCalls: function () { return selectedCalls; },
 		addGroup: addGroup,
 		// deleting a group kills its reference, the group and its curves, as in SV
 		deleteGroup: function (r) { var g = r.getTarget(); deleteGroup(r); g._state.dead = true; },
 		openGroup: function (r) { current = r; Object.keys(selected).forEach(function (k) { selected[k] = []; }); },
-		select: function (t, positions) { selected[t] = positions.slice(); },
+		select: function (t, positions) { selected[String(t)] = positions.slice(); },
+		// SV 2.3 reports "parameter" for points on any parameter curve (not the curve name)
+		fireSelection: function (kind, isSelected) { selectionCallbacks.forEach(function (f) { f(kind, isSelected !== false); }); },
+		fireClear: function (kind) { clearCallbacks.forEach(function (f) { f(kind); }); },
 		status: function () { return ctx.status.getValue(); }
 	};
 }

@@ -20,7 +20,16 @@ SV2 的参数曲线只能用鼠标拖动控制点，看不到点的精确位置�
 
 三个脚本互相独立，可以只装需要的。
 
-支持所有普通参数曲线和唱法（Vocal Modes）曲线。面板里的数值都是 SV 曲线上显示的数值：参数曲线实际存的是相对于“声音设置”默认值的偏移量，脚本会自动加上这个默认值再显示，写入时再减回去。
+支持所有普通参数曲线和唱法（Vocal Modes）曲线。脚本接口无法列出声库的唱法，所以唱法从当前轨道各音符组的声音设置里读取；如果 SV 在选中点时报告了曲线名，也会自动识别。SV 2.3 的声音设置往往不列出唱法，选区回调也只报告“选中了参数点”而不说是哪条曲线，所以：选中的点在未识别的唱法上时，精确编辑和批量调整会出现一个输入框，填入它在 SV 里显示的名字（如 Mellow）即可。名字只有在选中的点确实位于这条唱法曲线上时才会被接受，打错的名字不会保存，会留在框里等你改正。名字和它出现过的轨道存进工程，三个面板共用，每个工程每个唱法只需填一次；在“参数曲线工具”最下面也可以添加（同样要先选中该曲线上的点）、查看和删除。脚本只在确认存在该唱法的轨道上调用 getParameter（复制目标、播放头读数也一样），不会在工程里留下“不适用”的参数。面板里的数值都是 SV 曲线上显示的数值：参数曲线实际存的是相对于“声音设置”默认值的偏移量，脚本会自动加上这个默认值再显示，写入时再减回去。
+
+### 输入检查
+
+输错时不会改动任何东西，状态栏会说明原因：
+
+- 数字必须是完整的数字：`1,5`、`0.3x` 会被拒绝（不会被当成 1 和 0.3）；全角数字可以直接输入。
+- 小节必须是不小于 1 的整数，拍必须在该小节的拍数以内；位置不能早于音符组开头。
+- 目标位置已有另一个点时拒绝移动；批量量化 / 等间距会落到未选中的点上时也拒绝执行。
+- 数值超出参数范围时会限制到范围内，并提示限制后的数值；复制时会报告被替换的点和被限制的数值数量。
 
 ### 安装
 
@@ -42,6 +51,7 @@ SV2 的参数曲线只能用鼠标拖动控制点，看不到点的精确位置�
 - **拖动过程中不能实时显示数值**：SV 在松开鼠标前不提供选区和曲线的新数据，所以松开后才更新。
 - **插值方式（线性/余弦/样条）是整条参数曲线统一设置的**，脚本无法修改，也不能对某一段单独设置。需要局部直线时，可以用“批量调整 → 过渡 → 按密度生成”加密中间点来近似。
 - **撤销（Ctrl+Z）未经验证**：批量操作前建议先保存工程。
+- 输入框只在点按钮时执行：SV 在按回车和点到别处时对脚本发出的是同一个通知，无法区分，为避免误执行，没有做“回车执行”。
 - 唱法的“音高 / 音色 / 发音”三项设置不相同时，没有单一的默认值，面板显示的是曲线存储的相对值，并会注明。
 - 脚本在 SV 中运行时的效果只在自带的模拟环境里测试过，真实环境请以实际使用为准。
 
@@ -65,7 +75,16 @@ In SV2 you can only drag parameter control points with the mouse; their exact po
 
 The scripts are independent; install only the ones you need.
 
-All ordinary parameter curves and vocal mode curves are supported. Values in the panels are the values SV shows on the curve: a curve stores offsets from the default in the voice settings, so the scripts add that default when reading and subtract it when writing.
+All ordinary parameter curves and vocal mode curves are supported. The scripting API cannot list a voice's vocal modes, so they are read from the voice settings of the note groups on the current track, and from the selection callback if SV reports the curve name there. In SV 2.3 the voice settings often list no vocal modes and the selection callback only reports that parameter points were selected, not on which curve. So when selected points are on an unrecognised vocal mode, Point Editor and Point Batch show a box to type its name as shown in SV (e.g. Mellow). A name is accepted only if the selected points really are on that curve; a mistyped name is not saved and stays in the box to be corrected. The name and the tracks it was seen on are stored in the project and shared by all panels, once per vocal mode per project; the bottom of Curve Tools can also add (with a point on that curve selected), list and remove names. getParameter is only called for a vocal mode on a track where it is known to exist (copy targets and the playhead readout included), so no "N/A" parameters are added to the project. Values in the panels are the values SV shows on the curve: a curve stores offsets from the default in the voice settings, so the scripts add that default when reading and subtract it when writing.
+
+### Input checks
+
+Wrong input changes nothing, and the status line says why:
+
+- Numbers must be complete: `1,5` or `0.3x` are rejected (not read as 1 and 0.3); full-width digits are accepted.
+- The bar must be a whole number from 1, the beat must lie within that bar, and a position cannot be before the start of the note group.
+- Moving a point onto another point is refused; so are quantize / space evenly when a point would land on an unselected point.
+- A value outside the parameter's range is limited to it, and the message gives the value used; copy reports replaced points and limited values.
 
 ### Install
 
@@ -87,6 +106,7 @@ These come from the SV scripting API and cannot be worked around by a script:
 - **No live value while dragging**: SV does not expose the new selection or curve data until the mouse is released.
 - **Interpolation (linear/cosine/spline) is set per parameter curve**, cannot be changed by scripts, and cannot differ per segment. For a local straight line, use Batch → Transition → Generate by density to approximate it with dense points.
 - **Undo (Ctrl+Z) has not been verified**: save your project before batch edits.
+- Text boxes act only when a button is pressed: SV sends scripts the same notification for Enter and for clicking elsewhere, so "Enter to apply" was left out to avoid unintended edits.
 - When a vocal mode's pitch / timbre / pronunciation settings differ there is no single default; the panel then shows the stored offset and says so.
 - Behaviour has been tested in the bundled mock only; please verify in your own SV setup.
 

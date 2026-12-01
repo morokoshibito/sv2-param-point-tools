@@ -13,7 +13,7 @@ function getClientInfo() {
 		"name": "Param Point Batch",
 		"category": "Utilities",
 		"author": "morokoshibito",
-		"versionNumber": 5,
+		"versionNumber": 8,
 		"minEditorVersion": 131330,
 		"type": "SidePanelSection"
 	};
@@ -50,6 +50,7 @@ function putAbs(auto, pos, abs) {
 
 function refresh() {
 	var pick = syncSelection();
+	if (promptChanged()) { try { SV.refreshSidePanel(); } catch (e) {} }
 	if (!pick) {
 		status.setValue(T("Select several points on one parameter curve.") + msgLine());
 		return;
@@ -75,9 +76,20 @@ function pairs() {
 	return out;
 }
 
-// remove all first, then write, so moved points do not overwrite each other
+// Remove all first, then write, so moved points do not overwrite each other.
+// Refuses (returns -1, changes nothing) when a point would land on a point that is not selected.
 function rewrite(olds, news) {
-	var auto = automation(st.param), kept = [];
+	var auto = automation(st.param), kept = [], hits = 0, all = sortedPoints(auto);
+	for (var a = 0; a < all.length; a++) {
+		var mine = false;
+		for (var b = 0; b < olds.length; b++) { if (Math.abs(all[a][0] - olds[b][0]) < 1) { mine = true; break; } }
+		if (mine) { continue; }
+		for (var c = 0; c < news.length; c++) { if (Math.abs(all[a][0] - news[c][0]) < 1) { hits++; break; } }
+	}
+	if (hits) {
+		say(T("%1 point(s) would land on points that are not selected; nothing changed. Select those points too, or choose another grid.", hits));
+		return -1;
+	}
 	for (var i = 0; i < olds.length; i++) { auto.remove(olds[i][0]); }
 	for (var j = 0; j < news.length; j++) {
 		putAbs(auto, news[j][0], news[j][1]);
@@ -93,10 +105,11 @@ function setAll() {
 	if (!need(1)) { return; }
 	var v = num(setVal);
 	if (isNaN(v)) { say(T("Invalid value.")); return; }
-	var auto = automation(st.param);
-	for (var i = 0; i < st.pos.length; i++) { putAbs(auto, st.pos[i], v); }
+	var auto = automation(st.param), clipped = false;
+	for (var i = 0; i < st.pos.length; i++) { if (putAbs(auto, st.pos[i], v)) { clipped = true; } }
 	v = getAbs(auto, st.pos[0]);                           // after clipping
-	say(T("Set %1 point(s) to %2.", st.pos.length, fx(v, 4)));
+	say(clipped ? T("Set %1 point(s) to %2 (limited to the parameter's range).", st.pos.length, fx(v, 4))
+		: T("Set %1 point(s) to %2.", st.pos.length, fx(v, 4)));
 }
 
 function shapeAt(t) {
@@ -168,6 +181,7 @@ function quantize() {
 		out.push([Math.max(0, Math.round(Math.round((ps[i][0] + off) / unit) * unit - off)), ps[i][1]]);
 	}
 	var kept = rewrite(ps, out);
+	if (kept < 0) { return; }
 	say(kept < ps.length ? T("Quantized %1 point(s); %2 fell on the same grid line and were merged.", ps.length, ps.length - kept)
 		: T("Quantized %1 point(s).", ps.length));
 }
@@ -176,7 +190,7 @@ function space() {
 	if (!need(3)) { return; }
 	var ps = pairs(), n = ps.length, p0 = ps[0][0], p1 = ps[n - 1][0], out = [];
 	for (var i = 0; i < n; i++) { out.push([Math.round(p0 + (p1 - p0) * i / (n - 1)), ps[i][1]]); }
-	rewrite(ps, out);
+	if (rewrite(ps, out) < 0) { return; }
 	say(T("Spaced %1 point(s) evenly.", n));
 }
 
@@ -211,6 +225,6 @@ function getSidePanelSectionState() {
 			label(T("Time: quantize grid")),
 			row([combo(grid, grids, 0.5), btn(T("Quantize"), bQuant, 0.5)]),
 			row([btn(T("Space evenly between ends"), bSpace, 1.0)])
-		]
+		].concat(vocalModePromptRows())
 	};
 }
